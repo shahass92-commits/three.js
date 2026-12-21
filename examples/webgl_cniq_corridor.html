@@ -35,7 +35,7 @@
 			#views button:hover, #actions button:hover { background: #1b3554; }
 			#views [aria-current=true] { background: var(--mint); color: var(--navy); font-weight: 700; }
 			#views [aria-current=true]:hover { background: #b3f7e1; }
-			#actions { display: flex; gap: 6px; }
+			#actions { display: flex; gap: 6px; justify-self: end; }
 			#actions #play { min-width: 112px; background: #fff; color: var(--navy); font-weight: 700; }
 			#actions #play:hover { background: var(--mint); }
 			#note { grid-area: 2 / 2; margin: 0; max-width: 46ch; font-size: 15px; color: var(--quiet); text-wrap: pretty; justify-self: end; text-align: right; }
@@ -52,7 +52,7 @@
 				#note { grid-area: auto; order: 1; display: none; justify-self: start; text-align: left; }
 				#note.trouble, #note.model { order: 0; display: block; }
 				#views[hidden] + #note { display: flex; align-items: center; min-height: 44px; }
-				#route { order: 0; } #views { order: 1; } #actions { order: 2; }
+				#route { order: 0; } #views { order: 1; } #actions { order: 2; justify-self: stretch; }
 				#actions button { flex: 1; }
 			}
 			@media (max-width: 600px) {
@@ -3632,16 +3632,11 @@
 				$( 'views' ).hidden = ! chips.length;
 				$( 'views' ).querySelector( '[aria-current=true]' )?.scrollIntoView( { block: 'nearest', inline: 'nearest' } );
 				$( 'models' ).textContent = gallery ? 'Places' : 'Models';
-
-				const id = stop < 0 ? '' : [ STOPS[ stop ].id, view.id ].filter( Boolean ).join( '-' );
-				if ( location.hash.slice( 1 ) === id ) return;
-				try {
-
-					history.replaceState( null, '', '#' + id );
-
-				} catch { /* a page inside another page may not be allowed to change its address */ }
+				if ( location.hash.slice( 1 ) !== address() ) location.replace( '#' + address() );
 
 			}
+
+			const address = () => now.stop < 0 ? '' : [ STOPS[ now.stop ].id, now.view.id ].filter( Boolean ).join( '-' ); // a link to this view
 
 			function choose( stop, index = 0 ) {
 
@@ -3752,7 +3747,7 @@
 
 			}
 
-			addEventListener( 'hashchange', () => choose( ...fromHash() ) );
+			addEventListener( 'hashchange', () => location.hash.slice( 1 ) === address() || choose( ...fromHash() ) );
 
 			// ---------------------------------------------------------------- models
 
