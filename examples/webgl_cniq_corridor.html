@@ -81,7 +81,7 @@
 				<button id="full" type="button" title="Shows the picture alone. Tap it or press Esc to come back.">Full screen</button>
 				<input id="file" type="file" accept=".glb,model/gltf-binary" hidden>
 			</div>
-			<nav id="views" aria-label="Views"></nav>
+			<nav id="views" aria-label="Views" hidden></nav>
 			<p id="note" role="status">Building the 3D scene.</p>
 		</footer>
 
@@ -148,6 +148,16 @@
 			}
 
 			renderer.shadowMap.enabled = true;
+
+			// Shadow edges are averaged over 5 × 5 texels with fixed weights (Ignacio Castaño, "Shadow Mapping Summary").
+			// That keeps them smooth on a 4K screen, without the grain that a few scattered samples leave.
+			if ( ! small ) THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment.replace( /shadow = \(\s*texture\( shadowMap, vec3\([\s\S]*?\) \* 0\.2;/, /* glsl */`
+				vec2 spot = shadowCoord.xy * shadowMapSize + .5, from = floor( spot ), f = spot - from;
+				vec3 wx = vec3( 4. - 3. * f.x, 7., 1. + 3. * f.x ), wy = vec3( 4. - 3. * f.y, 7., 1. + 3. * f.y );
+				vec3 dx = vec3( ( 3. - 2. * f.x ) / wx.x - 2., ( 3. + f.x ) / 7., f.x / wx.z + 2. ), dy = vec3( ( 3. - 2. * f.y ) / wy.x - 2., ( 3. + f.y ) / 7., f.y / wy.z + 2. );
+				shadow = 0.;
+				for ( int i = 0; i < 3; i ++ ) for ( int j = 0; j < 3; j ++ ) shadow += wx[ i ] * wy[ j ] * texture( shadowMap, vec3( ( from - .5 + vec2( dx[ i ], dy[ j ] ) ) * texelSize, shadowCoord.z ) );
+				shadow /= 144.;` );
 			renderer.toneMapping = THREE.ACESFilmicToneMapping;
 			renderer.toneMappingExposure = 1;
 			renderer.domElement.tabIndex = 0;
@@ -155,7 +165,8 @@
 			renderer.domElement.setAttribute( 'aria-label', '3D view. Drag or use the arrow keys to look around, scroll, pinch or press plus and minus to zoom.' );
 			stage.prepend( renderer.domElement );
 			await Promise.all( [ 400, 700 ].map( weight => document.fonts.load( `${ weight } 40px ${ FONT }` ) ) ); // signs are painted with it
-			await new Promise( done => setTimeout( done, 40 ) ); // lets the page appear before the scene is built
+			const pause = ( ms = 0 ) => new Promise( done => setTimeout( done, ms ) ); // the scene is built in steps, so the page keeps responding
+			await pause( 40 );
 
 			// ---------------------------------------------------------------- textures
 
@@ -164,7 +175,7 @@
 				const c = document.createElement( 'canvas' );
 				c.width = w;
 				c.height = h;
-				draw( c.getContext( '2d' ), w, h );
+				draw( c.getContext( '2d', { willReadFrequently: true } ), w, h ); // kept in memory, as bump maps are made from it
 				return c;
 
 			}
@@ -205,7 +216,7 @@
 				for ( let y = 0, o = 0; y < n; y ++ ) for ( let x = 0; x < n; x ++, o += 4 ) {
 
 					const row = n - 1 - y; // canvases are flipped on upload, data textures are not
-					const nx = ( at( x - 1, row ) - at( x + 1, row ) ) * strength, ny = ( at( x, row + 1 ) - at( x, row - 1 ) ) * strength, l = 127 / hypot( nx, ny, 255 );
+					const nx = ( at( x - 1, row ) - at( x + 1, row ) ) * strength, ny = ( at( x, row + 1 ) - at( x, row - 1 ) ) * strength, l = 127 / sqrt( nx * nx + ny * ny + 65025 );
 					to[ o ] = 128 + nx * l;
 					to[ o + 1 ] = 128 + ny * l;
 					to[ o + 2 ] = 128 + 255 * l;
@@ -244,15 +255,24 @@
 
 			}
 
-			function dots( g, w, h, count, size, tones ) {
+			function dots( g, w, h, count, size, tones ) { // there are tens of thousands, so they go straight into the pixels
 
+				const image = g.getImageData( 0, 0, w, h ), { data } = image;
 				for ( let i = 0; i < count; i ++ ) {
 
-					const [ r, a ] = pick( tones );
-					g.fillStyle = `rgba(${ r },${ r },${ r - 4 },${ rand( 0, a ) })`;
-					g.fillRect( rand( 0, w ), rand( 0, h ), rand( 1, size ), rand( 1, size ) );
+					const [ tone, a ] = pick( tones ), k = rand( 0, a ), x = floor( rand( 0, w ) ), y = floor( rand( 0, h ) ), across = round( rand( 1, size ) ), down = round( rand( 1, size ) );
+					for ( let dy = 0; dy < down; dy ++ ) for ( let dx = 0; dx < across; dx ++ ) {
+
+						const o = ( ( y + dy ) % h * w + ( x + dx ) % w ) * 4;
+						data[ o ] += ( tone - data[ o ] ) * k;
+						data[ o + 1 ] += ( tone - data[ o + 1 ] ) * k;
+						data[ o + 2 ] += ( tone - 4 - data[ o + 2 ] ) * k;
+
+					}
 
 				}
+
+				g.putImageData( image, 0, 0 );
 
 			}
 
@@ -694,28 +714,28 @@
 
 			}
 
-			const decal = { polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: - 5 };
+			const lay = steps => ( { polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: - steps } ); // sits this many steps of the depth buffer in front of what it lies on, so the two never flicker, near or far
 			const M = {
-				white: std( 0xe8e8e4, .55 ), plaster: std( 0xe6e2d8, .9, 0, {}, { look: STAINS } ), cream: std( 0xe3d3b4, .9, 0, {}, { look: STAINS } ), clay: std( 0xcf9f84, .9, 0, {}, { look: STAINS } ), grey: std( 0xb9bab7, .9, 0, {}, { look: STAINS } ),
+				white: std( 0xe8e8e4, .55 ), trim: std( 0xe8e8e4, .55, 0, lay( 8 ) ), plaster: std( 0xe6e2d8, .9, 0, {}, { look: STAINS } ), cream: std( 0xe3d3b4, .9, 0, {}, { look: STAINS } ), clay: std( 0xcf9f84, .9, 0, {}, { look: STAINS } ), grey: std( 0xb9bab7, .9, 0, {}, { look: STAINS } ),
 				concrete: std( 0xffffff, .92, 0, { map: picture( concreteArt, 4 ), normalMap: relief( concreteArt, 4, .7 ) }, { look: STAINS } ),
-				paver: std( 0xffffff, .9, 0, { map: picture( paverArt, 1.6 ), normalMap: relief( paverArt, 1.6, 1.1 ) }, { look: PATCHES } ),
+				paver: std( 0xffffff, .9, 0, { map: picture( paverArt, 1.6 ), normalMap: relief( paverArt, 1.6, 1.1 ), ...lay( 4 ) }, { look: PATCHES } ),
 				asphalt: std( 0xb4b3b0, .9, 0, { map: picture( asphaltArt, 2.2 ), normalMap: relief( asphaltArt, 2.2, .9 ) }, { look: PATCHES } ),
-				yard: std( 0xd2cfc6, .92, 0, { map: picture( concreteArt, 4 ) }, { look: PATCHES } ),
-				grass: std( 0xffffff, .95, 0, { map: picture( grassArt, 2.6 ), normalMap: relief( grassArt, 2.6, 1.4 ), polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: 40 }, { look: MEADOW } ), // held back, so roads and runways laid on it always show
+				yard: std( 0xd2cfc6, .92, 0, { map: picture( concreteArt, 4 ), ...lay( 4 ) }, { look: PATCHES } ),
+				grass: std( 0xffffff, .95, 0, { map: picture( grassArt, 2.6 ), normalMap: relief( grassArt, 2.6, 1.4 ), ...lay( - 40 ) }, { look: MEADOW } ),
 				sand: std( 0xe2c896, .95, 0, {}, { look: PATCHES } ), soil: std( 0x6e5a42, 1, 0, {}, { look: PATCHES } ),
-				line: std( 0xe9eae6, .6, 0, decal ), yellow: std( 0xe8b321, .6, 0, decal ), mintLine: std( 0x74e3c3, .55, 0, decal ),
+				line: std( 0xe9eae6, .6, 0, lay( 8 ) ), yellow: std( 0xe8b321, .6, 0, lay( 8 ) ), mintLine: std( 0x74e3c3, .55, 0, lay( 8 ) ),
 				amber: std( 0xeab31c, .5 ), black: std( 0x0d0e10, .42 ), dark: std( 0x25282c, .55 ), rubber: std( 0x111214, .85 ), steel: std( 0xc3c8cb, .32, .85 ), zinc: std( 0x9aa1a6, .5, .7 ), alloy: std( 0xb9bdc2, .25, .9 ),
 				red: std( 0xc7301f, .5 ), orange: std( 0xdc6226, .55 ), teal: std( 0x176f77, .5 ), cyan: std( 0x0f93b8, .4 ), navy: std( 0x0a1c30, .38 ), green: std( 0x0b6b3a, .5 ),
 				roofTile: std( 0xffffff, .82, 0, { map: picture( tileArt, 2.4 ), normalMap: relief( tileArt, 2.4, 2.2 ) }, { look: STAINS } ),
 				roofSheet: std( 0xc9ced1, .38, .55 ), timber: std( 0xffffff, .55, 0, { map: picture( timberArt, 1.12 ), normalMap: relief( timberArt, 1.12, 1.2 ) } ),
-				glass: std( 0x3a4650, .05, 1 ),
+				glass: std( 0x3a4650, .05, 1, lay( 4 ) ),
 				terminal: glazing( { pane: [ 1.5, 2.6 ], room: [ 15, 5.2, 16 ], frame: .04, coat: '.06, .15, .3', metal: '.08, .1, .13', inside: '.3, .42, .56', light: 1.15 } ),
 				office: glazing( { band: .7, coat: '.1, .16, .2', inside: '.42, .41, .36' } ), blueGlass: glazing( { pane: [ 1.2, 3.3 ], coat: '.08, .15, .24', inside: '.34, .38, .42' } ),
 				station: glazing( { pane: [ 1.375, 2.8 ], room: [ 11, 5.6, 9 ], frame: .05, coat: '.03, .22, .3', metal: '.62, .68, .7', inside: '.12, .42, .5', light: 1.2 } ),
 				lounge: glazing( { pane: [ 1.5, 2.7 ], room: [ 6, 2.7, 4.5 ], frame: .045, coat: '.06, .065, .07', metal: '.02, .02, .022', inside: '.72, .55, .38', light: 1.5 } ),
 				shutter: std( 0xc4c8ca, .45, .3, {}, ribs( 'vPlace.y', '0., 1., 0.', .11 ) ), cladding: std( 0xffffff, .5, .1, {}, ribs( 'vLocal.x', '1., 0., 0.', .28, .7 ) ),
 				clear: std( 0xb9dcec, .03, 0, { transparent: true, opacity: .34, depthWrite: false } ), pane: std( 0xbcd9e6, .04, .2, { transparent: true, opacity: .34, depthWrite: false } ),
-				solar: std( 0xffffff, .13, .1, { map: picture( solarArt ) }, { look: 'gloss = .55;' } ), // panels carry an anti-glare coating
+				solar: std( 0xffffff, .13, .1, { map: picture( solarArt ), ...lay( 4 ) }, { look: 'gloss = .55;' } ), // panels carry an anti-glare coating
 				lamp: glow( 0xfff3da, 1.6 ), led: glow( 0x8dffdf, 1.15 ), tail: glow( 0xff1f22, 1.2 ), warm: glow( 0xffd9a3, 1 ),
 				bark: std( 0xffffff, .95, 0, { map: picture( barkArt, 1.2 ) } ), palmBark: std( 0xffffff, .95, 0, { map: picture( palmArt, 1.6 ) } )
 			};
@@ -728,7 +748,9 @@
 				cut: /* glsl */`
 					vec2 texel = vMapUv * vec2( textureSize( map, 0 ) );
 					float shrink = max( 0., .5 * log2( max( dot( dFdx( texel ), dFdx( texel ) ), dot( dFdy( texel ), dFdy( texel ) ) ) ) );
-					diffuseColor.a *= 1. + shrink * .3;`,
+					vec3 card = cross( dFdx( vViewPosition ), dFdy( vViewPosition ) );
+					float turned = abs( dot( card, vViewPosition ) ) / max( length( card ) * length( vViewPosition ), 1e-12 );
+					diffuseColor.a *= ( 1. + shrink * .3 ) * smoothstep( .04, .16, turned );`, // a leaf seen edge-on would only be a streak
 				look: 'least = .6; totalEmissiveRadiance += diffuseColor.rgb * vec3( .12, .15, .05 );', // light that comes through the leaves
 				bend: 'normal = nonPerturbedNormal = normalize( vNormal );'
 			};
@@ -747,7 +769,7 @@
 					draw( g, W, H, px );
 
 				} ) );
-				return std( 0xffffff, .45, 0, { map, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: shine } );
+				return std( 0xffffff, .45, 0, { map, emissive: 0xffffff, emissiveMap: map, emissiveIntensity: shine, ...lay( 4 ) } );
 
 			}
 
@@ -1111,11 +1133,12 @@
 				}
 
 				const steps = [ 1, nx, nx * ny ];
-				for ( let k = 1; k < nz - 1; k ++ ) for ( let j = 1; j < ny - 1; j ++ ) for ( let i = 1; i < nx - 1; i ++ ) {
+				for ( let k = 0; k < nz - 1; k ++ ) for ( let j = 0; j < ny - 1; j ++ ) for ( let i = 0; i < nx - 1; i ++ ) {
 
-					const o = i + nx * ( j + ny * k );
+					const o = i + nx * ( j + ny * k ), at = [ i, j, k ];
 					for ( let axis = 0; axis < 3; axis ++ ) {
 
+						if ( ! at[ ( axis + 1 ) % 3 ] || ! at[ ( axis + 2 ) % 3 ] ) continue; // a face joins the four cells around an edge
 						const inside = values[ o ] < 0;
 						if ( inside === values[ o + steps[ axis ] ] < 0 ) continue;
 						const p = steps[ ( axis + 1 ) % 3 ], q = steps[ ( axis + 2 ) % 3 ], a = ids[ o - p - q ], b = ids[ o - q ], c = ids[ o ], d = ids[ o - p ];
@@ -1144,6 +1167,8 @@
 			const smin = ( a, b, k ) => - smax( - a, - b, k );
 
 			// ---------------------------------------------------------------- vehicles
+
+			await pause();
 			// Bodies are signed distance fields. Windows, lamps, trim and shut lines are drawn by the material from
 			// the body's own coordinates, so their edges stay sharp however close the camera gets.
 
@@ -1512,13 +1537,15 @@
 
 			// ---------------------------------------------------------------- scene and light
 
+			await pause();
+
 			const scene = new THREE.Scene();
 			const light = new SunLight( 0xfff2e0, 3.5 );
 			light.castShadow = true;
 			light.shadow.mapSize.setScalar( small ? 2048 : 4096 );
 			light.shadow.normalBias = .035;
 			light.shadow.bias = - .00015;
-			light.shadow.radius = 1.4;
+			light.shadow.radius = small ? 1.4 : 2.5; // the reach of the filter, which the two shadow maps overlap by
 			scene.add( light );
 			scene.fog = new THREE.FogExp2( 0xa9c4dc, .00012 ); // only land kilometres away fades, as it does outdoors
 
@@ -1660,7 +1687,14 @@
 					for ( let k = 0; k < n; k ++ ) dotted.push( p.clone().lerp( next, k / n ) );
 
 				} );
-				const r = { line, dotted, half: width / 2, lanes, kerb, edge, twoWay };
+				const r = { line, pieces: [], half: width / 2, lanes, kerb, edge, twoWay };
+				for ( let i = 0; i < dotted.length; i += 20 ) { // with bounds, so roads elsewhere are quick to rule out
+
+					const dots = dotted.slice( i, i + 20 );
+					r.pieces.push( { dots, bounds: new THREE.Box3().setFromPoints( dots ).expandByScalar( r.half ) } );
+
+				}
+
 				roads.push( r );
 				return r;
 
@@ -1669,7 +1703,13 @@
 			function onRoad( x, y, z, self, room = 0 ) {
 
 				for ( const [ a, b, c, d ] of aprons ) if ( x > a - room && x < c + room && z > b - room && z < d + room && y < 1 ) return true;
-				for ( const r of roads ) if ( r !== self ) for ( const p of r.dotted ) if ( abs( p.y - y ) < 1.5 && hypot( p.x - x, p.z - z ) < r.half + room ) return true;
+				for ( const r of roads ) if ( r !== self ) for ( const { dots, bounds: { min: a, max: b } } of r.pieces ) {
+
+					if ( x < a.x - room || x > b.x + room || z < a.z - room || z > b.z + room ) continue;
+					for ( const p of dots ) if ( abs( p.y - y ) < 1.5 && ( p.x - x ) ** 2 + ( p.z - z ) ** 2 < ( r.half + room ) ** 2 ) return true;
+
+				}
+
 				return false;
 
 			}
@@ -1707,6 +1747,7 @@
 			}
 
 			const LIFT = .05; // road surface above the grass
+			const SIGNALS = [ - 445, 245 ]; // where the highway has signalled junctions
 
 			function strip( material, line, side, width, up = LIFT + .012 ) {
 
@@ -1716,11 +1757,11 @@
 
 			function dashes( line, side, self, { length = 3, gap = 6, width = .13, material = M.line } = {} ) {
 
-				const m = measured( line );
+				const m = measured( line ), crossing = p => SIGNALS.some( x => abs( p.x - x ) < 15.8 && abs( p.z - HIGHWAY ) < 23.7 );
 				for ( let s = 1; s + length < m.length; s += length + gap ) {
 
 					const a = m.point( s ), b = m.point( s + length / 2 ), c = m.point( s + length ), l = hypot( c.x - a.x, c.z - a.z );
-					if ( ! onRoad( b.x + ( a.z - c.z ) / l * side, b.y, b.z + ( c.x - a.x ) / l * side, self, .6 ) ) strip( material, [ a, b, c ], side, width );
+					if ( ! crossing( a ) && ! crossing( c ) && ! onRoad( b.x + ( a.z - c.z ) / l * side, b.y, b.z + ( c.x - a.x ) / l * side, self, .6 ) ) strip( material, [ a, b, c ], side, width );
 
 				}
 
@@ -1785,7 +1826,7 @@
 				}
 
 				// Median: a concrete barrier on the flyover, planted kerbs on the ground
-				for ( const [ a, b ] of [[ - 434, 232 ]] ) world.add( M.concrete, sweep( run( a, b ), [[ - 1, LIFT ], [ - .34, LIFT ], [ - .3, .14 ], [ - .15, .36 ], [ - .1, .95 ], [ .1, .95 ], [ .15, .36 ], [ .3, .14 ], [ .34, LIFT ], [ 1, LIFT ]] ) );
+				for ( const [ a, b ] of [[ - 432, 232 ]] ) world.add( M.concrete, sweep( run( a, b ), [[ - 1, LIFT ], [ - .34, LIFT ], [ - .3, .14 ], [ - .15, .36 ], [ - .1, .95 ], [ .1, .95 ], [ .15, .36 ], [ .3, .14 ], [ .34, LIFT ], [ 1, LIFT ]] ) );
 				for ( const [ a, b ] of [[ - 900, - 456 ], [ 258, 900 ]] ) world.add( M.concrete, sweep( run( a, b ), [[ - 1, 0 ], [ - .98, .24 ], [ - .78, .24 ]] ) ).add( M.soil, sweep( run( a, b ), [[ - .78, .2 ], [ .78, .2 ]] ) ).add( M.concrete, sweep( run( a, b ), [[ .78, .24 ], [ .98, .24 ], [ 1, 0 ]] ) );
 
 				// Parapets, edge beams, girders
@@ -1914,11 +1955,11 @@
 
 			const STOPPED = { lamps: [ M.tail, M.dark, M.dark ] }, FREE = { lamps: [ M.dark, M.dark, glow( 0x35ffa4, 1.2 ) ] };
 			const lights = { turn: lampSet(), west: lampSet(), cross: lampSet() };
-			junction( - 445, lights.west, lights.cross );
+			junction( SIGNALS[ 0 ], lights.west, lights.cross );
 
 			{ // The junction for Vallakkadavu, just after the flyover ends
 
-				junction( 245, lights.turn, STOPPED, FREE );
+				junction( SIGNALS[ 1 ], lights.turn, STOPPED, FREE );
 				for ( const x of [ 192, 214 ] ) arrow( x, - 35.4, 0, 1 ), arrow( x, - 39.6, 0, 0 );
 
 				// Direction sign over the side road
@@ -1936,7 +1977,7 @@
 					g.stroke();
 					words( g, 'Enchakkal', W * .205, H * .73, px * .66 );
 					words( g, 'Vallakkadavu', W * .635, H * .36, px * .66 );
-					words( g, 'Shanghumugham', W * .635, H * .68, px * .54 );
+					words( g, 'Shanghumugham', W * .64, H * .68, px * .48 );
 					g.lineWidth = px * .15;
 					g.beginPath();
 					g.moveTo( W * .205, H * .5 );
@@ -1957,6 +1998,8 @@
 			}
 
 			// ---------------------------------------------------------------- places
+
+			await pause();
 
 			const planted = []; // shrubs the places ask for, drawn with the rest of the planting
 			const blocked = [ // ground that is taken, as [ x0, z0, x1, z1 ]
@@ -2312,8 +2355,8 @@
 				group.add( ...layers );
 				group.lift = t => {
 
+					group.visible = t > 0; // until then it is one of the panels in the array
 					layers.forEach( ( l, i ) => l.position.y = i * gap * t );
-					layers[ 3 ].visible = t > 0; // the glass only shows once it is off the cells
 
 				};
 
@@ -2469,7 +2512,7 @@
 			let hoist, trolley;
 			{
 
-				world.at().flat( M.yard, 134, 53, 153, .05, 114.5 ).flat( M.yard, 12, 6, 160, .05, 143.4 );
+				world.at().flat( M.yard, 134, 53, 153, .05, 114.5 ).flat( M.yard, 12, 5.6, 160, .05, 143.2 );
 				for ( const x of [ 103, 130, 157 ] ) {
 
 					world.at( x, 0, 98 ).box( M.plaster, 25, 8, 16 ).box( M.roofSheet, 25.8, .4, 16.8, 0, 8, 0 ).box( M.navy, 25.08, .7, 16.08, 0, 5.1, 0 ).box( M.concrete, 25.1, .9, 16.1 );
@@ -2481,7 +2524,7 @@
 
 					}
 
-					for ( const dz of [ - 4.4, 1.6 ] ) for ( let i = 0; i < 3; i ++ ) world.add( M.solar, metric( new THREE.PlaneGeometry( 6.8, 4.3 ).rotateX( - PI / 2 ), 6, 2 ), - 7.4 + i * 7.4, 9.35, dz, 0, .24 ).box( M.dark, 6.8, .46, .08, - 7.4 + i * 7.4, 8.4, dz + 1.9 ).box( M.dark, 6.8, 1.4, .08, - 7.4 + i * 7.4, 8.4, dz - 1.9 );
+					for ( const dz of [ - 4.4, 1.6 ] ) for ( let i = 0; i < 3; i ++ ) world.add( M.solar, metric( new THREE.PlaneGeometry( 6.8, 4.3 ).rotateX( - PI / 2 ), 6, 2 ), - 7.4 + i * 7.4, 9.35, dz, 0, .24 ).box( M.dark, 6.8, .46, .08, - 7.4 + i * 7.4, 8.4, dz + 1.9 ).box( M.dark, 6.8, 1.36, .08, - 7.4 + i * 7.4, 8.4, dz - 1.9 );
 					for ( const dx of [ - 9, 9 ] ) world.box( M.grey, 1.6, 1.1, 1.6, dx, 8.4, 6.2 ).post( M.dark, .6, .6, .1, dx, 9.5, 6.2, 24 );
 
 				}
@@ -2543,25 +2586,27 @@
 			{
 
 				const [ X, Z, L, D ] = [ 60, - 62, 78, 20 ];
-				world.at( X, 0, Z ).box( M.concrete, L + 4, .2, D + 12, 0, 0, 3 ).flat( M.paver, L + 3.6, D + 11.6, 0, .203, 3 );
-				world.flat( M.white, L, D, 0, .21, 0 ).box( M.white, L, 5.6, .3, 0, .2, - D / 2 ).box( M.white, .3, 5.6, D, - L / 2, .2, 0 ).box( M.white, .3, 5.6, D, L / 2, .2, 0 );
+				world.at( X, 0, Z ).box( M.concrete, L + 4, .2, D + 12, 0, 0, 3 ).flat( M.paver, L + 3.6, 8.8, 0, .203, 14.4 );
+				world.flat( M.white, L, D, 0, .24, 0 ).box( M.white, L, 5.6, .3, 0, .2, - D / 2 ).box( M.white, .3, 5.6, D, - L / 2, .2, 0 ).box( M.white, .3, 5.6, D, L / 2, .2, 0 );
 				lids.at( X, 0, Z ).box( M.white, L + 1.6, .5, D + 5, 0, 5.8, 1.6 ).box( M.roofSheet, L + 1.8, .16, D + 5.2, 0, 6.3, 1.6 );
-				for ( let i = 0; i < 9; i ++ ) for ( const z of [ - 5.5, 0, 5.5 ] ) lids.add( M.solar, metric( new THREE.PlaneGeometry( 7.4, 3.6 ).rotateX( - PI / 2 ), 6, 2 ), - 33.6 + i * 8.4, 6.95, z, 0, .12 ).box( M.zinc, 7.2, .7, .08, - 33.6 + i * 8.4, 6.46, z - 1.6 ).box( M.zinc, 7.2, .3, .08, - 33.6 + i * 8.4, 6.46, z + 1.6 );
+				for ( let i = 0; i < 9; i ++ ) for ( const z of [ - 5.5, 0, 5.5 ] ) lids.add( M.solar, metric( new THREE.PlaneGeometry( 7.4, 3.6 ).rotateX( - PI / 2 ), 6, 2 ), - 33.6 + i * 8.4, 6.95, z, 0, .12 ).box( M.zinc, 7.2, .64, .08, - 33.6 + i * 8.4, 6.46, z - 1.6 ).box( M.zinc, 7.2, .25, .08, - 33.6 + i * 8.4, 6.46, z + 1.6 );
 				for ( let x = - L / 2 + 6; x < L / 2; x += 6.6 ) lids.box( M.lamp, .14, .03, D - 3, x, 5.77, 0 );
 				world.wall( M.pane, L, 5.4, 0, .3, D / 2, 0 ).box( M.black, L, .1, .16, 0, .2, D / 2 ).box( M.black, L, .5, .3, 0, 5.3, D / 2 );
 				for ( let x = - L / 2; x <= L / 2 + .1; x += 3.25 ) world.box( M.black, .07, 5.2, .16, x, .2, D / 2 );
 				world.wall( board( 'Electric vehicles', 15, 1.1, '#0a1c30', '#fff', .8, { density: 130, shine: .6 } ), 15, 1.1, - 22, 5.84, 14.13, 0, 1, 1 ).at();
-				scene.add( EV.simple.instances( span( 0, 7, 7 ).map( i => ( { x: X - 32 + i * 9.2, y: .21, z: Z + 1, ry: - .9 + i % 3 * .25, color: [ 0xe9eae8, 0x24415f, 0xaeb4b8, 0x8f1a16, 0xe9eae8, 0x4a5157, 0x1f5a50, 0xe9eae8 ][ i ] } ) ), EV.paint ) );
+				scene.add( EV.simple.instances( span( 0, 7, 7 ).map( i => ( { x: X - 32 + i * 9.2, y: .24, z: Z + 1, ry: - .9 + i % 3 * .25, color: [ 0xe9eae8, 0x24415f, 0xaeb4b8, 0x8f1a16, 0xe9eae8, 0x4a5157, 0x1f5a50, 0xe9eae8 ][ i ] } ) ), EV.paint ) );
 
 			}
 
 			// ---------------------------------------------------------------- town
 
+			await pause();
+
 			const WALLS = [ 0xf1ede3, 0xe9dfc9, 0xf4f3ee, 0xe4d2bd, 0xd9dcd6, 0xefe3cf, 0xd8c3ae, 0xc9d3cf ];
-			const paintwork = std( 0xffffff, .9, 0, {}, { look: STAINS } );
+			const paintwork = std( 0xffffff, .9, 0, lay( - 4 ), { look: STAINS } );
 
 			const byCell = new Map(); // road points, looked up by 20 m cells
-			for ( const r of roads ) for ( const p of r.dotted ) {
+			for ( const r of roads ) for ( const { dots } of r.pieces ) for ( const p of dots ) {
 
 				const key = floor( p.x / 20 ) + ' ' + floor( p.z / 20 );
 				if ( ! byCell.has( key ) ) byCell.set( key, [] );
@@ -2587,7 +2632,7 @@
 
 				const put = ( material, a, b, c, up, out ) => kit.box( material, a, b, c, x + sin( ry ) * out, y + up, z + cos( ry ) * out, ry );
 				put( M.white, w + .2, h + .2, .08, - .1, .02 );
-				kit.wall( M.glass, w, h, x + sin( ry ) * .064, y, z + cos( ry ) * .064, ry ).wall( M.white, .06, h, x + sin( ry ) * .07, y, z + cos( ry ) * .07, ry );
+				kit.wall( M.glass, w, h, x + sin( ry ) * .064, y, z + cos( ry ) * .064, ry ).wall( M.trim, .06, h, x + sin( ry ) * .07, y, z + cos( ry ) * .07, ry );
 				if ( ledge ) put( M.white, w + .7, .09, ledge, h + .18, ledge / 2 );
 
 			}
@@ -2666,7 +2711,7 @@
 					kit.box( M.concrete, 13, .4, 10 ).box( paintwork, 11.6, 3.2, 9, 0, .4, 0 ).box( paintwork, 9, 3.1, 8, - 1.3, 3.6, - .5 ).box( M.white, 12.6, .28, 10.4, 0, 3.6, .3 ).box( M.white, 10, .26, 9.2, - 1.3, 6.7, - .3 );
 					kit.box( M.timber, 2.4, 3.1, .14, - 4.4, 3.8, 3.55 ).wall( M.lounge, 4.5, 2.6, .4, 3.95, 3.54 ).wall( M.lounge, 6, 2.7, - 1.6, .5, 4.54 ).box( door, 1.2, 2.2, .1, 3.9, .5, 4.5 );
 					for ( const x of [ 0, 1 ] ) for ( const z of [ 0, 1 ] ) kit.add( M.solar, metric( new THREE.PlaneGeometry( 3.4, 2 ).rotateX( - PI / 2 ), 3, 1 ), - 3.4 + x * 3.7, 7.5, - 2.6 + z * 2.8, 0, .22 );
-					for ( const z of [ - 2.6, .2 ] ) kit.box( M.zinc, 7.1, .5, .06, - 1.5, 6.95, z ).box( M.zinc, 7.1, .75, .06, - 1.5, 6.95, z - .8 );
+					for ( const z of [ - 2.6, .2 ] ) kit.box( M.zinc, 7.1, .5, .06, - 1.5, 6.95, z ).box( M.zinc, 7.1, .68, .06, - 1.5, 6.95, z - .8 );
 
 				}
 
@@ -3093,6 +3138,8 @@
 
 			// ---------------------------------------------------------------- motion
 
+			await pause();
+
 			const lap = measured( [ ...LOOP, LOOP[ 0 ] ] );
 			const LAP = lap.length;
 			const spots = LOOP.map( ( p, i ) => [ p.x, p.z, i ] );
@@ -3131,7 +3178,7 @@
 				g.fill();
 
 			} ) );
-			const patch = new THREE.MeshBasicMaterial( { color: 0x000000, map: patchArt, transparent: true, opacity: .62, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: - 8 } );
+			const patch = new THREE.MeshBasicMaterial( { color: 0x000000, map: patchArt, transparent: true, opacity: .62, depthWrite: false, ...lay( 12 ) } );
 			patch.userData.still = true;
 			const under = ( kit, l, w ) => kit.at().add( patch, metric( new THREE.PlaneGeometry( l, w ).rotateX( - PI / 2 ), 1, 1 ), 0, .02, 0 );
 
@@ -3382,7 +3429,7 @@
 					{ id: 'turn', name: 'Vallakkadavu turn', text: 'The flyover comes down before the right turn to Vallakkadavu.', pos: [ 158, 22, - 57 ], look: [ 232, 0, - 22 ] }
 				] },
 				{ id: 'hub', views: [
-					{ name: 'Mobility hub', text: 'Twelve charging bays under solar canopies.', ...near( HUB, [ - 66, 13.5, 4 ], [ 0, - 1, 3.4 ] ) },
+					{ name: 'Mobility hub', text: 'Twelve charging bays under solar canopies.', ...near( HUB, [ - 66, 13.5, 4 ], [ 0, - 1, 3.4 ] ), tall: [ HUB[ 0 ], - 1, HUB[ 1 ] + 16.5 ] }, // a tall window fits one canopy and the sign
 					{ id: 'bay', name: 'Bay L1', text: 'A car charging in bay L1.', ...near( HUB, [ - 12.5, 1.9, - 7.4 ], [ - 18, .9, - 17.6 ] ), exposure: 1.25 },
 					{ id: 'solar', name: 'Solar canopy', text: 'One module lifts apart: frame, backing, cells and glass.', ...near( HUB, [ 1, 6.6, 9.9 ], [ 3.6, 4.75, 13.1 ] ) },
 					{ id: 'power', name: 'EV Power', text: 'Storage cabinets keep fast charging steady.', ...near( HUB, [ 19.4, 3.1, - 11.6 ], [ 24.4, 1.3, - 20.4 ] ) },
@@ -3416,6 +3463,8 @@
 			grow( STOPS.flatMap( stop => stop.views ) );
 
 			// ---------------------------------------------------------------- light
+
+			await pause();
 
 			const SUNS = { day: V( - .52, .62, .5 ).normalize(), evening: V( .3, .52, - .78 ).normalize() };
 			const sun = SUNS.day.clone(), baked = V();
@@ -3500,7 +3549,7 @@
 			controls.minDistance = 1.2;
 			controls.maxDistance = 900;
 
-			let sharp = 1, started = false; // sharp drops below 1 on devices that can't keep up
+			let sharp = 1, drawn = false; // sharp drops below 1 on devices that can't keep up
 			const pace = { spent: 0, longest: 0, frames: 0, before: 0, from: 1, top: 1, least: .4, area: 1, settled: false };
 
 			function fit() { // drawn at up to 3840 × 2160, then scaled to the window
@@ -3511,12 +3560,13 @@
 				if ( w * h > pace.area * 1.4 ) pace.settled = false, pace.top = 1; // a much bigger picture is measured afresh
 				pace.area = w * h;
 				pace.least = min( 1, .75 / full );
-				renderer.setPixelRatio( full * sharp );
-				renderer.setSize( w, h, false );
+				const { width, height } = renderer.domElement, ratio = full * sharp;
+				if ( width === floor( w * ratio ) && height === floor( h * ratio ) ) return;
+				renderer.setDrawingBufferSize( w, h, ratio );
 				camera.aspect = w / h;
 				camera.fov = w > h ? 40 : min( 64, 2 * atan2( .47, w / h ) * 180 / PI );
 				camera.updateProjectionMatrix();
-				if ( started ) draw();
+				if ( drawn ) draw(); // a new size clears the picture
 
 			}
 
@@ -3529,9 +3579,9 @@
 
 			function goal() {
 
-				const { follow, pos, look, light: name = 'day' } = now.view;
+				const { follow, pos, look, tall = look, light: name = 'day' } = now.view;
 				goalPos.set( ...pos );
-				goalLook.set( ...look );
+				goalLook.set( ...( camera.aspect < 1 ? tall : look ) );
 				goalSun.copy( SUNS[ name ] );
 				if ( follow ) for ( const p of [ goalPos, goalLook ] ) p.applyAxisAngle( UP, follow.rotation.y ).add( follow.position );
 
@@ -3604,12 +3654,13 @@
 			function draw() {
 
 				const distance = camera.position.distanceTo( controls.target );
-				camera.near = clamp( distance * .025, .06, 3 );
+				camera.near = clamp( min( distance * .05, camera.position.y * .3 ), .06, 15 ); // as far off as the view allows, which keeps distant surfaces apart
 				camera.updateProjectionMatrix();
 				light.shadow.camera.far = model ? 90 : clamp( distance * 2 + camera.position.y * 7, 170, 1300 );
 				sky.position.copy( camera.position );
 				shine();
 				renderer.render( model ? studio : scene, camera );
+				drawn = true;
 
 			}
 
@@ -3922,12 +3973,13 @@
 			}
 
 			moveWorld( .001 );
+			await pause();
 			survey( scene );
 			fit();
+			await pause();
 			shine();
 			await renderer.compileAsync( scene, camera ); // shaders are prepared in the background, so the page keeps responding
 			show( ...fromHash(), true );
-			started = true;
 			new ResizeObserver( fit ).observe( stage );
 			renderer.setAnimationLoop( frame );
 
