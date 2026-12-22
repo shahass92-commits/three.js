@@ -3942,10 +3942,11 @@
 
 				pace.spent += real;
 				pace.longest = max( pace.longest, real );
-				if ( ++ pace.frames < 5 || pace.spent < .8 ) return;
-				const each = ( pace.spent - pace.longest ) / ( pace.frames - 1 ), was = sharp; // one long frame is a hiccup, not a slow device
+				const rest = pace.spent - pace.longest; // one long frame is a hiccup, not a slow device
+				if ( ++ pace.frames < 5 && rest < 1 || pace.spent < .8 ) return;
+				const each = rest / ( pace.frames - 1 ), was = sharp;
 				pace.spent = pace.longest = pace.frames = 0;
-				if ( pace.settled ) return;
+				if ( pace.settled || real < each / 2 ) return; // frames that are still speeding up, as after loading, say nothing yet
 				if ( each < .022 ) { // smooth, so more pixels may fit
 
 					pace.from = sharp;
@@ -3964,7 +3965,7 @@
 
 					pace.before = each;
 					pace.from = sharp;
-					sharp = max( pace.least, sharp * clamp( sqrt( .016 / each ), .6, .92 ) );
+					sharp = each > .15 ? pace.least : max( pace.least, sharp * clamp( sqrt( .016 / each ), .6, .92 ) );
 
 				}
 
