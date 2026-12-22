@@ -1547,7 +1547,6 @@
 			light.shadow.bias = - .00015;
 			light.shadow.radius = small ? 1.4 : 2.5; // the reach of the filter, which the two shadow maps overlap by
 			scene.add( light );
-			scene.fog = new THREE.FogExp2( 0xa9c4dc, .00012 ); // only land kilometres away fades, as it does outdoors
 
 			// The sky is graded so that it gives open ground about a quarter of its light and the sun the rest, as on a clear day.
 			const sky = new Sky();
