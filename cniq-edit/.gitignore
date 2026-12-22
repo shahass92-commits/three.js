@@ -1,0 +1,5 @@
+node_modules/
+out/
+# media is not committed: add your source video and generate the pad locally
+public/cniq.mp4
+public/pad.wav

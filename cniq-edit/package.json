@@ -1,0 +1,30 @@
+{
+  "name": "cniq-edit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remotion edit of the CNIQ promo with a three.js camera section.",
+  "scripts": {
+    "pad": "bash scripts/make-pad.sh",
+    "studio": "remotion studio",
+    "render": "remotion render CNIQEdit out/CNIQ-edit-1080p.mp4 --codec=h264 --crf=18 --audio-bitrate=192k",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.2",
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@react-three/fiber": "^9.8.2",
+    "@remotion/cli": "^4.0.550",
+    "@remotion/fonts": "^4.0.550",
+    "@remotion/three": "^4.0.550",
+    "@remotion/transitions": "^4.0.550",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "remotion": "^4.0.550",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/three": "^0.187.0",
+    "typescript": "^5.9.0"
+  }
+}
